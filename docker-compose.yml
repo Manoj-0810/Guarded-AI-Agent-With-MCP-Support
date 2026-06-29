@@ -1,0 +1,93 @@
+version: "3.8"
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: armoriq-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: armoriq
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d armoriq"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: armoriq-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  agent-backend:
+    build:
+      context: .
+      dockerfile: agent-backend/Dockerfile
+    container_name: armoriq-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/armoriq
+      - REDIS_URL=redis://redis:6379/0
+      - POLICY_SECRET_KEY=${POLICY_SECRET_KEY}
+      - ADMIN_API_KEY=${ADMIN_API_KEY}
+      - VAULT_SANDBOX_DIR=/vault/sandbox/
+    volumes:
+      - ./vault-sandbox:/vault/sandbox
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: armoriq-dashboard
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+      - NEXT_PUBLIC_WS_URL=ws://localhost:8000
+      - NEXT_PUBLIC_ADMIN_API_KEY=${ADMIN_API_KEY}
+    depends_on:
+      - agent-backend
+
+  prometheus:
+    image: prom/prometheus:v2.45.0
+    container_name: armoriq-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    ports:
+      - "9090:9090"
+    depends_on:
+      - agent-backend
+
+  grafana:
+    image: grafana/grafana:10.0.3
+    container_name: armoriq-grafana
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    depends_on:
+      - prometheus
+
+volumes:
+  pgdata:
+  redisdata:
